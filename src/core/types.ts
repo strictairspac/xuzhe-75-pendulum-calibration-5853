@@ -14,6 +14,19 @@ export type Result = { headline: string; summary: string; metrics: Metric[]; fin
 export type Parameters = Record<string, InputValue>
 
 export type Role = 'operator' | 'reviewer' | 'reader'
-export type Snapshot = { id: string; at: string; scenario: string; parameters: Parameters; inputs: string[]; result: Result }
+export type Snapshot = {
+  id: string
+  at: string
+  scenario: string
+  parameters: Parameters
+  inputs: string[]
+  /** 参与演算的摆组 id，便于精确判断一只摆最近一次标定。 */
+  inputIds?: string[]
+  /** 演算当时的逐条读数，用于判断记录改动后旧标定是否失效。 */
+  inputData?: Record<string, Record<string, InputValue>>
+  result: Result
+}
 export type Handoff = { runId: string; at: string; note: string }
-export type State = { items: Item[]; runs: Snapshot[]; handoffs: Handoff[]; role: Role }
+export type TableName = '东桌' | '西桌'
+export type Dispense = { id: string; table: TableName; itemId: string; runId: string; at: string }
+export type State = { items: Item[]; runs: Snapshot[]; handoffs: Handoff[]; dispenses: Dispense[]; role: Role }

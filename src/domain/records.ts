@@ -1,4 +1,6 @@
-import type { Field, Item } from '../core/types'
+import type { Field, Item, Snapshot } from '../core/types'
+import { evaluate } from './analysis'
+import { scenarios } from './controls'
 
 export const fields: Field[] = [
   { key: 'length', label: '刻尺摆长', type: 'number', unit: 'mm', min: 50, max: 8000 },
@@ -15,3 +17,22 @@ export const seedRecords: Item[] = [
   { id: 'B05', name: '铁环长摆', group: '器材角', values: { length: 750, cycles: 12, seconds: 21.1, angle: 12 }, note: '释放角略大。' },
   { id: 'B06', name: '陶珠对照', group: '器材角', values: { length: 300, cycles: 16, seconds: 17.64, angle: 7 }, note: '备用对照组。' },
 ]
+
+/** 开课前的短摆标定记录：三只短摆已按课前筛选方案判定合格，长摆尚未重测完成。 */
+const calibratedIds = ['B02', 'B04', 'B06']
+
+function seedRun(ids: string[], at: string): Snapshot {
+  const items = seedRecords.filter(item => ids.includes(item.id))
+  return {
+    id: 'seed-' + ids.join('-'),
+    at,
+    scenario: scenarios[0].name,
+    parameters: { ...scenarios[0].values },
+    inputs: items.map(item => item.name + ' · ' + item.id),
+    inputIds: ids,
+    inputData: Object.fromEntries(items.map(item => [item.id, { ...item.values }])),
+    result: evaluate(items, scenarios[0].values),
+  }
+}
+
+export const seedRuns: Snapshot[] = [seedRun(calibratedIds, '2026-12-06T08:05:00+08:00')]

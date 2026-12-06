@@ -1,13 +1,27 @@
-import { fields, seedRecords } from '../domain/records'
+import { fields, seedRecords, seedRuns } from '../domain/records'
 import { controls } from '../domain/controls'
 import { readState, writeState } from './storage'
 import { evaluate } from '../domain/analysis'
 import { validateFields } from './validation'
-import type { Item, Parameters, Role, Snapshot, State } from './types'
+import { allowsKind, calibration, pendulumKind } from '../domain/dispense'
+import type { Dispense, Item, Parameters, Role, Snapshot, State, TableName } from './types'
+
+/** 旧存储里没有发摆记录时补一个空数组，避免读取后无法发摆。 */
+function normalize(state: State): State {
+  return { ...state, dispenses: Array.isArray(state.dispenses) ? state.dispenses : [] }
+}
 
 export function createWorkspace() {
-  let current: State = readState() ?? { items: structuredClone(seedRecords), runs: [], handoffs: [], role: 'operator' }
+  let current: State = normalize(readState() ?? { items: structuredClone(seedRecords), runs: structuredClone(seedRuns), handoffs: [], dispenses: [], role: 'operator' })
   const observers = new Set<() => void>()
+
+  function readFromStore(): State {
+    const legacy = readState()
+    if (legacy) return normalize(legacy)
+    // 站点还没有任何存储：先落一份初始状态（含样例标定），供其他窗口与并发提交共用。
+    writeState(current)
+    return current
+  }
 
   function commit(next: State) {
     const error = writeState(next)
@@ -18,6 +32,41 @@ export function createWorkspace() {
     return error
   }
 
+  function adopt() {
+    const stored = readState()
+    if (!stored) return
+    current = normalize(stored)
+    for (const refresh of observers) refresh()
+  }
+
+  // 同一站点的其他窗口改动后同步内存状态，避免拿旧数据发摆。
+  if (typeof window !== 'undefined') {
+    window.addEventListener('storage', event => { if (event.key === null || event.key.includes(':workspace:')) adopt() })
+  }
+
+  async function dispense(table: TableName, itemId: string) {
+    const apply = (): string => {
+      const latest = readFromStore()
+      if (latest.role === 'reader') return '访客仅可查看，不能发摆。'
+      const item = latest.items.find(row => row.id === itemId)
+      if (!item) return '这只摆不在当前记录里。'
+      if (latest.dispenses.some(row => row.table === table)) return table + '已经领过一只摆，每桌只能领一只。'
+      if (latest.dispenses.some(row => row.itemId === itemId)) return '这只摆已被另一桌领走，不能改派。'
+      if (!allowsKind(table, pendulumKind(item))) return table + '不能领用' + pendulumKind(item) + '。'
+      const state = calibration(item, latest.runs)
+      if (state.state !== 'ok') {
+        if (state.state === 'none') return '这只摆还没有标定合格。'
+        if (state.state === 'stale') return '摆长读数改过，旧标定已失效，请重算合格后再领。'
+        return '这只摆最近一次重测未通过，不能领用。'
+      }
+      const row: Dispense = { id: crypto.randomUUID(), table, itemId, runId: state.runId ?? '', at: new Date().toISOString() }
+      return commit({ ...latest, dispenses: [row, ...latest.dispenses], role: latest.role })
+    }
+    // 同一站点的多个窗口用 Web Locks 串行化，写入前重新读取，保证同一只摆只归一桌。
+    const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined
+    if (!locks) return apply()
+    return locks.request('pendulum-dispense', apply)
+  }
   return {
     state: () => current,
     subscribe(refresh: () => void) {
@@ -36,6 +85,7 @@ export function createWorkspace() {
     },
     remove(id: string) {
       if (current.role !== 'operator') return '当前身份仅可查看原始记录。'
+      if (current.dispenses.some(row => row.itemId === id)) return '这只摆已经领走，不能删除记录。'
       return commit({ ...current, items: current.items.filter(item => item.id !== id) })
     },
     run(parameters: Parameters, scenario: string, selected: string[]) {
@@ -51,6 +101,8 @@ export function createWorkspace() {
           scenario,
           parameters: { ...parameters },
           inputs: items.map(item => item.name + ' · ' + item.id),
+          inputIds: items.map(item => item.id),
+          inputData: Object.fromEntries(items.map(item => [item.id, { ...item.values }])),
           result: evaluate(items, parameters),
         }
         return commit({ ...current, runs: [run, ...current.runs] })
@@ -66,6 +118,7 @@ export function createWorkspace() {
       const handoffs = [{ runId, at: new Date().toISOString(), note: note.trim() }, ...current.handoffs]
       return commit({ ...current, handoffs })
     },
+    dispense,
   }
 }
 
